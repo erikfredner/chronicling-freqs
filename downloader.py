@@ -35,9 +35,13 @@ class RateLimiter:
                 time.sleep(sleep_for)
         self._times.append(time.monotonic())
 
-    def reset(self) -> None:
-        """Clear recorded request times after a forced rate-limit wait."""
-        self._times.clear()
+    def wait_time(self) -> float:
+        """Seconds until the oldest in-window request exits the window, or 0 if a slot is free."""
+        now = time.monotonic()
+        active = [t for t in self._times if t > now - self._window]
+        if len(active) < self._max:
+            return 0.0
+        return self._window - (now - active[0])
 
 
 @dataclass
@@ -111,20 +115,21 @@ def download_batch(
 
         except requests.HTTPError as e:
             if e.response is not None and e.response.status_code == 429:
-                retry_after = float(
-                    e.response.headers.get("Retry-After", RATE_LIMIT_WINDOW)
-                )
+                if "Retry-After" in e.response.headers:
+                    wait = float(e.response.headers["Retry-After"])
+                elif limiter is not None:
+                    wait = limiter.wait_time()
+                else:
+                    wait = RATE_LIMIT_WINDOW
                 print(
                     f"\n429 rate-limited on {info.batch}; "
-                    f"waiting {retry_after:.0f}s before retry",
+                    f"waiting {wait:.0f}s before retry",
                     file=sys.stderr,
                 )
-                for remaining in range(int(retry_after), 0, -1):
+                for remaining in range(int(wait), 0, -1):
                     print(f"\r  retrying in {remaining}s...  ", end="", flush=True, file=sys.stderr)
                     time.sleep(1)
                 print(file=sys.stderr)
-                if limiter is not None:
-                    limiter.reset()
             elif e.response is not None and e.response.status_code < 500:
                 raise
         except _retryable:
