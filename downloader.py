@@ -116,10 +116,13 @@ def download_batch(
                 )
                 print(
                     f"\n429 rate-limited on {info.batch}; "
-                    f"sleeping {retry_after:.0f}s before retry",
+                    f"waiting {retry_after:.0f}s before retry",
                     file=sys.stderr,
                 )
-                time.sleep(retry_after)
+                for remaining in range(int(retry_after), 0, -1):
+                    print(f"\r  retrying in {remaining}s...  ", end="", flush=True, file=sys.stderr)
+                    time.sleep(1)
+                print(file=sys.stderr)
                 if limiter is not None:
                     limiter.reset()
             elif e.response is not None and e.response.status_code < 500:
