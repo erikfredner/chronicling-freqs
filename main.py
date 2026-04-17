@@ -119,6 +119,7 @@ def run_pipeline(
     session: requests.Session,
     workers: int | None,
     delay: float,
+    max_year: int | None,
 ) -> None:
     """Download and process archives concurrently.
 
@@ -154,7 +155,7 @@ def run_pipeline(
                 pbar.update(1)
                 continue
             try:
-                year_counts = count_archive_by_year(archive_path, workers)
+                year_counts = count_archive_by_year(archive_path, workers, max_year)
                 flush_counts_to_db(conn, year_counts)
                 mark_batch_done(conn, info.batch, archive_path.stat().st_size)
                 archive_path.unlink()
@@ -180,6 +181,8 @@ def main() -> None:
                         help=f"Seconds to wait between archive downloads (default: {DOWNLOAD_DELAY})")
     parser.add_argument("--limit", type=int, default=None,
                         help="Process only the N smallest remaining archives (useful for testing)")
+    parser.add_argument("--max-year", type=int, default=1930,
+                        help="Skip OCR files from years after this year (default: 1930)")
     args = parser.parse_args()
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -222,13 +225,23 @@ def main() -> None:
             session,
             workers=args.workers,
             delay=args.download_delay,
+            max_year=args.max_year,
         )
+
+        still_pending = [b for b in catalog if not is_batch_done(conn, b.batch)]
     except KeyboardInterrupt:
         print("\nInterrupted — progress saved in counts.db.", file=sys.stderr)
         conn.close()
         sys.exit(0)
 
     conn.close()
+
+    if still_pending:
+        print(
+            f"{len(still_pending)}/{len(catalog)} batches still remaining. Re-run to continue.",
+            file=sys.stderr,
+        )
+        return
 
     conn = open_db(db_path)
     try:

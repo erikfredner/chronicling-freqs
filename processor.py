@@ -19,13 +19,14 @@ def tokenize(text: str) -> list[str]:
 
 
 # Module-level function required for multiprocessing pickling.
-def _count_file(args: tuple[str, str]) -> tuple[int, Counter]:
+def _count_file(args: tuple[str, str, int | None]) -> tuple[int, Counter]:
     """Read one ocr.txt file and return (year, word Counter).
 
-    args = (absolute_path_str, extract_root_str). Year is extracted from the
-    first path component relative to the extract root.
+    args = (absolute_path_str, extract_root_str, max_year). Year is extracted
+    from the first path component relative to the extract root. Files whose
+    year exceeds max_year are skipped without reading.
     """
-    path_str, root_str = args
+    path_str, root_str, max_year = args
     path = Path(path_str)
     root = Path(root_str)
     try:
@@ -35,6 +36,8 @@ def _count_file(args: tuple[str, str]) -> tuple[int, Counter]:
             return -1, Counter()
         year = int(year_str)
     except (ValueError, IndexError):
+        return -1, Counter()
+    if max_year is not None and year > max_year:
         return -1, Counter()
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -46,6 +49,7 @@ def _count_file(args: tuple[str, str]) -> tuple[int, Counter]:
 def count_archive_by_year(
     archive_path: Path,
     workers: int | None = None,
+    max_year: int | None = None,
 ) -> dict[int, Counter]:
     """Extract a .tar.bz2 archive, count words per year, clean up, return results.
 
@@ -65,7 +69,7 @@ def count_archive_by_year(
             tar.extractall(tmp_path, filter="data")
 
         ocr_paths = list(tmp_path.rglob("ocr.txt"))
-        args = [(str(p), str(tmp_path)) for p in ocr_paths]
+        args = [(str(p), str(tmp_path), max_year) for p in ocr_paths]
 
         year_counts: dict[int, Counter] = {}
         with Pool(workers) as pool:
