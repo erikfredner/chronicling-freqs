@@ -1,6 +1,7 @@
 """Catalog fetching and archive downloading for Chronicling America bulk OCR datasets."""
 
 import hashlib
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,8 +11,33 @@ import requests
 CATALOG_URL = (
     "https://www.loc.gov/collections/chronicling-america/datasets/?fo=json&at=datasets"
 )
-DOWNLOAD_DELAY = 5.0  # polite seconds between downloads
+RATE_LIMIT_REQUESTS = 10   # max requests per window
+RATE_LIMIT_WINDOW = 600.0  # window size in seconds (10 minutes)
 USER_AGENT = "chronicling-freqs/0.2 (academic word frequency research)"
+
+
+class RateLimiter:
+    """Sliding-window rate limiter: at most max_requests per window seconds."""
+
+    def __init__(self, max_requests: int, window: float) -> None:
+        self._max = max_requests
+        self._window = window
+        self._times: list[float] = []
+
+    def acquire(self) -> None:
+        """Block until a request slot is available, then claim it."""
+        now = time.monotonic()
+        cutoff = now - self._window
+        self._times = [t for t in self._times if t > cutoff]
+        if len(self._times) >= self._max:
+            sleep_for = self._window - (now - self._times[0])
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+        self._times.append(time.monotonic())
+
+    def reset(self) -> None:
+        """Clear recorded request times after a forced rate-limit wait."""
+        self._times.clear()
 
 
 @dataclass
@@ -44,12 +70,13 @@ def download_batch(
     session: requests.Session,
     *,
     retries: int = 5,
-    delay: float = DOWNLOAD_DELAY,
+    limiter: RateLimiter | None = None,
 ) -> Path:
     """Stream-download a batch archive to dest_dir, verify SHA-256, return path.
 
-    Sleeps `delay` seconds before starting, then retries with exponential
-    back-off on transient errors. Raises on 4xx or checksum mismatch.
+    Calls limiter.acquire() before the first attempt to enforce the sliding-
+    window rate limit, then retries with exponential back-off on transient
+    errors. Raises on 4xx or checksum mismatch.
     """
     dest_path = dest_dir / f"{info.batch}.tar.bz2"
     _retryable = (
@@ -58,7 +85,8 @@ def download_batch(
         requests.exceptions.ChunkedEncodingError,
     )
 
-    time.sleep(delay)
+    if limiter is not None:
+        limiter.acquire()
 
     for attempt in range(retries):
         try:
@@ -82,7 +110,19 @@ def download_batch(
             return dest_path
 
         except requests.HTTPError as e:
-            if e.response is not None and e.response.status_code < 500:
+            if e.response is not None and e.response.status_code == 429:
+                retry_after = float(
+                    e.response.headers.get("Retry-After", RATE_LIMIT_WINDOW)
+                )
+                print(
+                    f"\n429 rate-limited on {info.batch}; "
+                    f"sleeping {retry_after:.0f}s before retry",
+                    file=sys.stderr,
+                )
+                time.sleep(retry_after)
+                if limiter is not None:
+                    limiter.reset()
+            elif e.response is not None and e.response.status_code < 500:
                 raise
         except _retryable:
             pass

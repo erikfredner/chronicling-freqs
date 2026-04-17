@@ -24,7 +24,7 @@ import argparse
 import requests
 from tqdm import tqdm
 
-from downloader import DOWNLOAD_DELAY, BatchInfo, download_batch, fetch_catalog
+from downloader import RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW, BatchInfo, RateLimiter, download_batch, fetch_catalog
 from processor import count_archive_by_year
 
 _DB_SCHEMA = """
@@ -118,7 +118,7 @@ def run_pipeline(
     archive_dir: Path,
     session: requests.Session,
     workers: int | None,
-    delay: float,
+    limiter: RateLimiter,
     max_year: int | None,
 ) -> None:
     """Download and process archives concurrently.
@@ -135,7 +135,7 @@ def run_pipeline(
     def _downloader() -> None:
         for info in pending:
             try:
-                path = download_batch(info, archive_dir, session, delay=delay)
+                path = download_batch(info, archive_dir, session, limiter=limiter)
                 q.put((info, path))
             except Exception as e:
                 print(f"\nDownload failed for {info.batch}: {e}", file=sys.stderr)
@@ -177,8 +177,6 @@ def main() -> None:
                         help="Temp directory for downloaded archives (default: output-dir/archives/)")
     parser.add_argument("--workers", type=int, default=None,
                         help="Multiprocessing workers for word counting (default: cpu count)")
-    parser.add_argument("--download-delay", type=float, default=DOWNLOAD_DELAY,
-                        help=f"Seconds to wait between archive downloads (default: {DOWNLOAD_DELAY})")
     parser.add_argument("--limit", type=int, default=None,
                         help="Process only the N smallest remaining archives (useful for testing)")
     parser.add_argument("--max-year", type=int, default=1930,
@@ -218,13 +216,14 @@ def main() -> None:
             f"{len(pending)}/{len(catalog)} batches remaining.", file=sys.stderr
         )
 
+        limiter = RateLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW)
         run_pipeline(
             pending,
             conn,
             archive_dir,
             session,
             workers=args.workers,
-            delay=args.download_delay,
+            limiter=limiter,
             max_year=args.max_year,
         )
 
