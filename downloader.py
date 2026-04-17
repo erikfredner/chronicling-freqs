@@ -117,8 +117,6 @@ def download_batch(
             if e.response is not None and e.response.status_code == 429:
                 if "Retry-After" in e.response.headers:
                     wait = float(e.response.headers["Retry-After"])
-                elif limiter is not None:
-                    wait = limiter.wait_time()
                 else:
                     wait = RATE_LIMIT_WINDOW
                 print(
