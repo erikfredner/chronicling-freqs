@@ -15,6 +15,8 @@ and,2901887,0.038142
 
 `frequency` is each word's share of all tokens that year.
 
+`plots/WORDS.png` — relative frequency trend chart produced by `plot.py`.
+
 ## Requirements
 
 - Python 3.14+
@@ -34,17 +36,33 @@ uv run main.py --limit 5
 
 # Tune worker count and output location
 uv run main.py --workers 8 --output-dir /data/output
+
+# Only count words up to 1920 (skip later OCR files)
+uv run main.py --max-year 1920
+
+# Plot word frequency trends (saves to plots/the_verily_train.png)
+uv run plot.py "the,verily,train"
+
+# Plot without rolling average (shows linear regression + confidence interval instead)
+uv run plot.py "the,verily,train" --no-rolling-avg
 ```
 
-All options:
+All `main.py` options:
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--output-dir` | `output/` | Directory for CSVs, `counts.db`, and `progress.json` |
-| `--archive-dir` | `output/archives/` | Temp directory for downloaded `.tar.bz2` files |
+| `--archive-dir` | `<output-dir>/archives/` | Temp directory for downloaded `.tar.bz2` files |
 | `--workers` | CPU count | Multiprocessing workers for word counting |
-| `--download-delay` | `5.0` | Seconds to wait between archive downloads |
 | `--limit N` | — | Process only the N smallest remaining archives |
+| `--max-year` | `1930` | Skip OCR files from years after this value |
+
+All `plot.py` options:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--db` | `output/counts.db` | Path to counts.db |
+| `--no-rolling-avg` | — | Show linear regression + 95% CI instead of 5-year rolling average |
 
 ## Resumability
 
@@ -57,9 +75,12 @@ downloader.py   fetch catalog → download .tar.bz2 archives with SHA-256 verifi
 processor.py    extract archive → count words per year via multiprocessing Pool
 main.py         orchestrate pipeline; background download thread + foreground processing
                 accumulate counts into SQLite; write CSVs at the end
+plot.py         read counts.db → plot relative word frequency trends over time
 ```
 
 A background thread downloads the next archive while the main thread processes the current one. A `Queue(maxsize=1)` keeps at most two archives on disk at any time.
+
+Downloads are rate-limited to 10 requests per 600-second sliding window (`RateLimiter` in `downloader.py`). 429 responses wait out the full window before retrying; other transient errors use exponential back-off (5s, 10s, 20s, 40s).
 
 Word counts accumulate across all batches in `output/counts.db` via SQL upserts:
 
@@ -69,6 +90,8 @@ ON CONFLICT(year, word) DO UPDATE SET count = count + excluded.count;
 ```
 
 Frequencies are computed from the final totals after all batches are done, not incrementally.
+
+`plot.py` maintains a `year_totals` cache in the same DB to avoid rescanning `word_counts` on every plot. The cache is invalidated automatically when new batches are added (detected via a `completed_batches` row count stored in `year_totals_meta`).
 
 ## Data source
 
