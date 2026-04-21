@@ -12,6 +12,17 @@ from scipy import stats
 from tqdm import tqdm
 
 
+def rolling_mean(y: np.ndarray, window: int = 5) -> np.ndarray:
+    """Centered rolling mean; edges handled with min_periods=1."""
+    result = np.empty_like(y, dtype=float)
+    half = window // 2
+    for i in range(len(y)):
+        lo = max(0, i - half)
+        hi = min(len(y), i + half + 1)
+        result[i] = y[lo:hi].mean()
+    return result
+
+
 def open_db(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -76,7 +87,7 @@ def get_word_freqs(
     return result
 
 
-def plot_word_trends(words: list[str], db_path: Path, output: Path | None) -> None:
+def plot_word_trends(words: list[str], db_path: Path, output: Path | None, rolling_avg: bool = True) -> None:
     conn = open_db(db_path)
     ensure_year_totals(conn)
     totals: dict[int, int] = dict(
@@ -104,23 +115,27 @@ def plot_word_trends(words: list[str], db_path: Path, output: Path | None) -> No
         if len(x) < 3:
             continue
 
-        slope, intercept, _r, _p, stderr = stats.linregress(x, y)
-        fit_y = slope * x + intercept
+        if rolling_avg:
+            ax.plot(x, rolling_mean(y), color=color, linewidth=2)
+        else:
+            slope, intercept, _r, _p, stderr = stats.linregress(x, y)
+            fit_y = slope * x + intercept
 
-        n = len(x)
-        t_val = stats.t.ppf(0.975, df=n - 2)
-        x_mean = x.mean()
-        S_xx = np.sum((x - x_mean) ** 2)
-        se_fit = stderr * np.sqrt(S_xx / n + (x - x_mean) ** 2)
-        ci = t_val * se_fit
+            n = len(x)
+            t_val = stats.t.ppf(0.975, df=n - 2)
+            x_mean = x.mean()
+            S_xx = np.sum((x - x_mean) ** 2)
+            se_fit = stderr * np.sqrt(S_xx / n + (x - x_mean) ** 2)
+            ci = t_val * se_fit
 
-        ax.plot(x, fit_y, color=color, linewidth=2)
-        ax.fill_between(x, fit_y - ci, fit_y + ci, color=color, alpha=0.15)
+            ax.plot(x, fit_y, color=color, linewidth=2)
+            ax.fill_between(x, fit_y - ci, fit_y + ci, color=color, alpha=0.15)
 
     ax.set_xlabel("Year")
     ax.set_ylabel("Relative Frequency")
-    ax.set_title("Word Frequency Trends — Chronicling America Newspapers")
-    ax.legend()
+    suffix = "  [5-year rolling average]" if rolling_avg else ""
+    ax.set_title(f"Word Frequency Trends — Chronicling America Newspapers{suffix}")
+    ax.legend(bbox_to_anchor=(1.02, 1), loc="upper left", borderaxespad=0)
     fig.tight_layout()
 
     fig.savefig(output, dpi=150)
@@ -142,13 +157,20 @@ def main() -> None:
         default=Path("output/counts.db"),
         help="Path to counts.db (default: output/counts.db)",
     )
+    parser.add_argument(
+        "--no-rolling-avg",
+        dest="rolling_avg",
+        action="store_false",
+        default=True,
+        help="Disable 5-year rolling average and show linear regression instead",
+    )
     args = parser.parse_args()
 
     words = [w.strip() for w in args.words.split(",")]
     plots_dir = Path("plots")
     plots_dir.mkdir(exist_ok=True)
     output = plots_dir / ("_".join(words) + ".png")
-    plot_word_trends(words, args.db, output)
+    plot_word_trends(words, args.db, output, args.rolling_avg)
 
 
 if __name__ == "__main__":
