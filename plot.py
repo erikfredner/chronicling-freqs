@@ -39,6 +39,11 @@ def ensure_year_totals(conn: sqlite3.Connection) -> None:
     Building it requires a single GROUP BY scan of word_counts (the same cost
     as the old per-run totals query), but the result is stored permanently so
     every subsequent call to plot.py is near-instant.
+
+    Staleness is detected by comparing completed_batches COUNT(*) — an O(1)
+    primary-key index scan — to the count stored when the cache was last
+    written.  The cache is only rebuilt when new batches have been added, not
+    for any other reason.
     """
     conn.execute("""
         CREATE TABLE IF NOT EXISTS year_totals (
@@ -46,18 +51,53 @@ def ensure_year_totals(conn: sqlite3.Connection) -> None:
             total INTEGER NOT NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS year_totals_meta (
+            key   TEXT    PRIMARY KEY,
+            value INTEGER NOT NULL
+        )
+    """)
     conn.commit()
-    cached = conn.execute("SELECT COUNT(*) FROM year_totals").fetchone()[0]
-    if cached:
+
+    # O(1): completed_batches uses its TEXT primary key as a covering index.
+    try:
+        current = conn.execute(
+            "SELECT COUNT(*) FROM completed_batches"
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        # completed_batches doesn't exist yet (plot.py run before main.py).
+        current = 0
+
+    row = conn.execute(
+        "SELECT value FROM year_totals_meta WHERE key = 'batch_count'"
+    ).fetchone()
+    cached_at = row[0] if row else None
+
+    if cached_at is not None and cached_at == current:
         return
-    print(
-        "Building year_totals cache (one-time; may take several minutes)...",
-        file=sys.stderr,
-    )
+
+    if cached_at is None:
+        print(
+            "Building year_totals cache (may take several minutes)...",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"Rebuilding year_totals cache "
+            f"(completed batches: {cached_at} → {current})...",
+            file=sys.stderr,
+        )
+
+    conn.execute("DELETE FROM year_totals")
     conn.execute("""
         INSERT INTO year_totals (year, total)
         SELECT year, SUM(count) FROM word_counts GROUP BY year
     """)
+    conn.execute(
+        "INSERT OR REPLACE INTO year_totals_meta (key, value)"
+        " VALUES ('batch_count', ?)",
+        (current,),
+    )
     conn.commit()
     print("Cache built.", file=sys.stderr)
 
