@@ -1,17 +1,9 @@
 """Chronicling America word frequency pipeline using bulk OCR dataset archives.
 
 Downloads pre-batched .tar.bz2 archives from the LC, counts words per year
-using multiprocessing, accumulates into SQLite, and writes one CSV per year.
-
-Output CSV columns: word, count, frequency
-  frequency = count / total_words_that_year
-
-Progress is tracked in output/counts.db (completed batches + word counts).
-Set output/progress.json to {"finalized": true} after CSV export completes.
+using multiprocessing, and accumulates into SQLite (output/counts.db).
 """
 
-import csv
-import json
 import queue
 import sqlite3
 import sys
@@ -79,39 +71,6 @@ def flush_counts_to_db(conn: sqlite3.Connection, year_counts: dict[int, Counter]
         )
 
 
-def finalize_csvs(conn: sqlite3.Connection, output_dir: Path) -> None:
-    """Write one output/YYYY.csv per year from accumulated DB counts."""
-    years = [
-        row[0]
-        for row in conn.execute(
-            "SELECT DISTINCT year FROM word_counts ORDER BY year"
-        )
-    ]
-    for year in tqdm(years, desc="Writing CSVs", unit="year"):
-        rows = conn.execute(
-            "SELECT word, count FROM word_counts WHERE year = ? ORDER BY count DESC",
-            (year,),
-        ).fetchall()
-        total = sum(c for _, c in rows)
-        if total == 0:
-            continue
-        with (output_dir / f"{year}.csv").open("w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(["word", "count", "frequency"])
-            for word, count in rows:
-                writer.writerow([word, count, f"{count / total:.6f}"])
-
-
-def load_progress(progress_path: Path) -> dict:
-    if progress_path.exists():
-        return json.loads(progress_path.read_text())
-    return {}
-
-
-def save_progress(progress_path: Path, progress: dict) -> None:
-    progress_path.write_text(json.dumps(progress, indent=2))
-
-
 def run_pipeline(
     pending: list[BatchInfo],
     conn: sqlite3.Connection,
@@ -172,7 +131,7 @@ def main() -> None:
         description="Aggregate Chronicling America word frequencies from bulk OCR archives."
     )
     parser.add_argument("--output-dir", type=Path, default=Path("output"),
-                        help="Directory for CSVs, counts.db, and progress.json (default: output/)")
+                        help="Directory for counts.db (default: output/)")
     parser.add_argument("--archive-dir", type=Path, default=None,
                         help="Temp directory for downloaded archives (default: output-dir/archives/)")
     parser.add_argument("--workers", type=int, default=None,
@@ -186,16 +145,6 @@ def main() -> None:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     archive_dir = args.archive_dir or (args.output_dir / "archives")
     archive_dir.mkdir(parents=True, exist_ok=True)
-
-    progress_path = args.output_dir / "progress.json"
-    progress = load_progress(progress_path)
-
-    if progress.get("finalized"):
-        print(
-            "Already finalized. Delete output/progress.json to re-run.",
-            file=sys.stderr,
-        )
-        return
 
     db_path = args.output_dir / "counts.db"
     conn = open_db(db_path)
@@ -240,16 +189,8 @@ def main() -> None:
             f"{len(still_pending)}/{len(catalog)} batches still remaining. Re-run to continue.",
             file=sys.stderr,
         )
-        return
-
-    conn = open_db(db_path)
-    try:
-        finalize_csvs(conn, args.output_dir)
-    finally:
-        conn.close()
-
-    save_progress(progress_path, {"finalized": True})
-    print(f"Done. CSVs written to {args.output_dir}", file=sys.stderr)
+    else:
+        print(f"Done. Counts in {db_path}", file=sys.stderr)
 
 
 if __name__ == "__main__":
